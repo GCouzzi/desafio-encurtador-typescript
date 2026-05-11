@@ -25,7 +25,7 @@ function validarCodigo(codigo: string) {
 }
 
 const servidor = Bun.serve({
-    port: 3000,
+    port: Bun.env.PORTA,
 
     async fetch(req: Request): Promise<Response> {
         const url = new URL(req.url);
