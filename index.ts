@@ -1,33 +1,60 @@
 import {
-    inserirUrl, buscarPorCodigo, registrarAcesso, listarUrls
+    inserirUrl,
+    buscarPorCodigo,
+    registrarAcesso,
+    listarUrls
 } from "./banco";
-import { gerarCodigo, urlValida } from "./util";
 
+import { gerarCodigo, urlValida } from "./util";
 import type { RespostaErro } from "./tipos";
 
-function json(dados: unknown, status: number = 200): Response {
+function json(dados: unknown, status = 200): Response {
     return new Response(JSON.stringify(dados, null, 2), {
         status,
         headers: { "Content-Type": "application/json; charset=utf-8" },
     });
 }
+
 function erro(mensagem: string, status: number): Response {
     const resp: RespostaErro = { erro: mensagem };
     return json(resp, status);
 }
 
+function validarCodigo(codigo: string) {
+    return /^[A-Za-z0-9]{4,10}$/.test(codigo);
+}
+
 const servidor = Bun.serve({
     port: 3000,
+
     async fetch(req: Request): Promise<Response> {
         const url = new URL(req.url);
         const caminho = url.pathname;
         const metodo = req.method;
 
-        // POST /api/encurtar -> cria nova URL curta
         if (metodo === "POST" && caminho === "/api/encurtar") {
-            const corpo = await req.json() as { urlOriginal?: string, codigo?: string };
+            const corpo = await req.json() as {
+                urlOriginal?: string;
+                codigo?: string;
+                expiraEm?: string;
+            };
+
             if (!corpo.urlOriginal || !urlValida(corpo.urlOriginal)) {
                 return erro("URL inválida. Forneça http:// ou https://", 400);
+            }
+
+            let expira: string;
+
+            if (corpo.expiraEm) {
+                const data = new Date(corpo.expiraEm);
+
+                if (isNaN(data.getTime())) {
+                    return erro("Data de expiração inválida", 400);
+                }
+
+                expira = data.toISOString();
+            } else {
+                expira = new Date(Date.now() + 2 * 60 * 1000).toISOString();
             }
 
             let codigoFinal: string;
@@ -37,8 +64,7 @@ const servidor = Bun.serve({
                     return erro("Código inválido (4–10 letras/números)", 400);
                 }
 
-                const existe = buscarPorCodigo(corpo.codigo);
-                if (existe) {
+                if (buscarPorCodigo(corpo.codigo)) {
                     return erro("Código já existe", 409);
                 }
 
@@ -49,83 +75,60 @@ const servidor = Bun.serve({
                 } while (buscarPorCodigo(codigoFinal));
             }
 
-            const registro = inserirUrl(codigoFinal, corpo.urlOriginal);
+            const registro = inserirUrl(
+                codigoFinal,
+                corpo.urlOriginal,
+                new Date(expira)
+            );
+
             return json(registro, 201);
         }
-        // GET /api/urls -> lista todas
+
         if (metodo === "GET" && caminho === "/api/urls") {
             return json(listarUrls());
         }
-        if (metodo === "GET" && caminho.startsWith("/stats/")) {
-            const codigo = caminho.split("/")[2];
 
-            if (!codigo) {
-                return erro("Código não informado", 400);
-            }
+        if (metodo === "GET" && caminho.startsWith("/stats/")) {
+            const codigo: string = caminho.split("/")[2] || '';
 
             const registro = buscarPorCodigo(codigo);
-
-            if (!registro) {
-                return erro("Código não encontrado", 404);
-            }
+            if (!registro) return erro("Código não encontrado", 404);
 
             const html = `
 <!DOCTYPE html>
 <html>
 <head>
-    <meta charset="UTF-8">
-    <title>Stats - ${codigo}</title>
-    <style>
-        body { font-family: Arial; padding: 20px; }
-        .box { padding: 10px; border: 1px solid #ddd; margin-bottom: 10px; }
-        img { margin-top: 10px; }
-    </style>
+<meta charset="UTF-8">
+<title>Stats</title>
 </head>
 <body>
-
-    <h1>📊 Estatísticas da URL</h1>
-
-    <div class="box">
-        <strong>Código:</strong> ${codigo}
-    </div>
-
-    <div class="box">
-        <strong>URL original:</strong> 
-        <a href="${registro.urlOriginal}" target="_blank">
-            ${registro.urlOriginal}
-        </a>
-    </div>
-
-    <div class="box">
-        <strong>Acessos:</strong> ${registro.acessos}
-    </div>
-
-    <div class="box">
-        <strong>QR Code:</strong><br>
-        <img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=${encodeURIComponent(
-                registro.urlOriginal
-            )}" />
-    </div>
-
+<h1>${codigo}</h1>
+<p>${registro.urlOriginal}</p>
+<p>Acessos: ${registro.acessos}</p>
+<p>Expiração: ${registro.expiraEm}</p>
+<img src="https://api.qrserver.com/v1/create-qr-code/?data=${encodeURIComponent(registro.urlOriginal)}&size=150x150">
 </body>
-</html>
-`;
+</html>`;
 
             return new Response(html, {
-                headers: {
-                    "Content-Type": "text/html; charset=utf-8"
-                }
+                headers: { "Content-Type": "text/html; charset=utf-8" }
             });
         }
-        // GET /:codigo -> redireciona
+
         if (metodo === "GET" && /^\/[A-Za-z0-9]{4,10}$/.test(caminho)) {
             const codigo = caminho.slice(1);
             const registro = buscarPorCodigo(codigo);
+
             if (!registro) return erro("Código não encontrado", 404);
+
+            if (registro.expiraEm && new Date(registro.expiraEm) < new Date()) {
+                return new Response("Link expirado", { status: 410 });
+            }
+
             registrarAcesso(codigo);
             return Response.redirect(registro.urlOriginal, 302);
         }
-        // GET / -> serve o frontend
+
         if (metodo === "GET" && caminho === "/") {
             return new Response(Bun.file("./public/index.html"));
         }
@@ -141,8 +144,5 @@ const servidor = Bun.serve({
         return erro("Rota não encontrada", 404);
     },
 });
-console.log(`■ Servidor pronto em http://localhost:${servidor.port}`);
 
-function validarCodigo(codigo: string) {
-    return /^[A-Za-z0-9]{4,10}$/.test(codigo);
-}
+console.log(`■ Servidor pronto em http://localhost:${servidor.port}`);

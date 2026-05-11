@@ -1,23 +1,36 @@
- import { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import type { UrlEncurtada } from "./tipos";
 
 const db = new Database("urls.db");
+
 db.exec(`
- CREATE TABLE IF NOT EXISTS urls (
- id INTEGER PRIMARY KEY AUTOINCREMENT,
- codigo TEXT NOT NULL UNIQUE,
- urlOriginal TEXT NOT NULL,
- acessos INTEGER NOT NULL DEFAULT 0,
- criadoEm TEXT NOT NULL DEFAULT (datetime('now'))
- );
+CREATE TABLE IF NOT EXISTS urls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    codigo TEXT NOT NULL UNIQUE,
+    urlOriginal TEXT NOT NULL,
+    acessos INTEGER NOT NULL DEFAULT 0,
+    criadoEm TEXT NOT NULL DEFAULT (datetime('now')),
+    expiraEm TEXT
+);
 `);
 
-export function inserirUrl(codigo: string, urlOriginal: string): UrlEncurtada {
-    const stmt = db.prepare(
-        `INSERT INTO urls (codigo, urlOriginal) VALUES (?, ?)
- RETURNING id, codigo, urlOriginal, acessos, criadoEm`
-    );
-    return stmt.get(codigo, urlOriginal) as UrlEncurtada;
+export function inserirUrl(
+    codigo: string,
+    urlOriginal: string,
+    expiraEm?: Date
+): UrlEncurtada {
+
+    const stmt = db.prepare(`
+        INSERT INTO urls (codigo, urlOriginal, expiraEm)
+        VALUES (?, ?, ?)
+        RETURNING id, codigo, urlOriginal, acessos, criadoEm, expiraEm
+    `);
+
+    return stmt.get(
+        codigo,
+        urlOriginal,
+        expiraEm ? expiraEm.toISOString() : null
+    ) as UrlEncurtada;
 }
 
 export function buscarPorCodigo(codigo: string): UrlEncurtada | null {
